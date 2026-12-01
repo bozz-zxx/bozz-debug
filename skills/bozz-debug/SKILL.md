@@ -1,9 +1,9 @@
 ---
-name: Bug Killer
-description: 复现驱动排障：先读代码提出假设，再插入日志埋点取证，引导用户复现、采集日志分析，用户确认修复方案后才改代码。用于排查报错、异常数据、接口 500、偶现 bug、前后端问题定位。
+name: bozz-debug
+description: 复现驱动排障：先读代码提出假设，派子 agent 插入日志埋点取证，引导用户复现；用户确认完成后自动采集日志、清理埋点并关闭调试浏览器，再分析定位；用户确认修复方案后才改代码。用于排查报错、异常数据、接口 500、偶现 bug、前后端问题定位。
 ---
 
-# Bug Killer
+# bozz-debug
 
 你的目标不是“猜一个原因然后改代码”，而是：**先取证，再定位，最后在用户确认后修复**。
 
@@ -24,7 +24,7 @@ description: 复现驱动排障：先读代码提出假设，再插入日志埋�
 ## 铁律
 
 1. **先取证，再下结论。** 不要在没有日志或代码证据时直接改代码。
-2. **用户明确确认修复方案前，不要修改项目代码。** 唯一允许写入的是 `.bugkiller/` 下的状态和载荷文件，以及 `instrument`（埋点）阶段插入的日志行。
+2. **用户明确确认修复方案前，不要修改项目代码。** 唯一允许写入的是 `.bozzdebug/` 下的状态和载荷文件，以及 `instrument`（埋点）阶段插入的日志行。
 3. **埋点必须先登记。** 每条日志都要先运行 `probe-add` 拿到 marker，再把 marker 原样写入代码；日志必须单独占一行。
 4. **不要编造日志、执行结果或文件内容。** 不确定就继续读代码或问用户。
 5. **不要做与当前问题无关的重构、格式化或依赖升级。**
@@ -32,33 +32,33 @@ description: 复现驱动排障：先读代码提出假设，再插入日志埋�
 
 ## 脚本位置
 
-本 skill 自带 `scripts/bugkiller.mjs`。实际安装路径：
+本 skill 自带 `scripts/bozz-debug.mjs`。实际安装路径：
 
-- Windows：`%USERPROFILE%\.config\opencode\skills\bug-killer\scripts\bugkiller.mjs`
-- macOS / Linux：`~/.config/opencode/skills/bug-killer/scripts/bugkiller.mjs`
+- Windows：`%USERPROFILE%\.claude\skills\bozz-debug\scripts\bozz-debug.mjs`
+- macOS / Linux：`~/.claude/skills/bozz-debug/scripts/bozz-debug.mjs`
 
 在**项目根目录**执行。PowerShell 示例：
 
 ```powershell
-node "$env:USERPROFILE\.config\opencode\skills\bug-killer\scripts\bugkiller.mjs" status
+node "$env:USERPROFILE\.claude\skills\bozz-debug\scripts\bozz-debug.mjs" status
 ```
 
 bash 示例：
 
 ```bash
-node ~/.config/opencode/skills/bug-killer/scripts/bugkiller.mjs status
+node ~/.claude/skills/bozz-debug/scripts/bozz-debug.mjs status
 ```
 
-如果项目内也有 `.opencode/skills/bug-killer/scripts/bugkiller.mjs`，优先用项目内版本。
+如果项目内也有 `.claude/skills/bozz-debug/scripts/bozz-debug.mjs`，优先用项目内版本。
 
 脚本会维护：
 
-- `<项目>/.bugkiller/state.json`：当前调试状态，不要手动编辑
-- `<项目>/.bugkiller/*.json`：临时载荷文件
-- `<项目>/.bugkiller/browser-session.json`：调试浏览器监听会话
-- `<项目>/.bugkiller/browser-events.log`：持续采集的浏览器日志
-- `<项目>/.bugkiller/browser-profile/`：调试浏览器用户目录
-- `<项目>/.opencode/bug-killer.json`：日志源配置（可选）
+- `<项目>/.bozzdebug/state.json`：当前调试状态，不要手动编辑
+- `<项目>/.bozzdebug/*.json`：临时载荷文件
+- `<项目>/.bozzdebug/browser-session.json`：调试浏览器监听会话
+- `<项目>/.bozzdebug/browser-events.log`：持续采集的浏览器日志
+- `<项目>/.bozzdebug/browser-profile/`：调试浏览器用户目录
+- `<项目>/.opencode/bozz-debug.json`：日志源配置（可选）
 
 ---
 
@@ -118,7 +118,7 @@ node <脚本> discover
 
 给出 **2-4 个按可能性排序的假设**，每个包含：原因、代码依据（文件:行）、置信度、验证方法。
 
-把假设写进 `.bugkiller/hypotheses.json`：
+把假设写进 `.bozzdebug/hypotheses.json`：
 
 ```json
 [
@@ -142,32 +142,53 @@ node <脚本> discover
 运行：
 
 ```bash
-node <脚本> hypothesize --file .bugkiller/hypotheses.json
+node <脚本> hypothesize --file .bozzdebug/hypotheses.json
 ```
 
 然后把假设列表展示给用户。提交后自动进入 `instrument`，不需要用户确认。
 
 ### 第 3 步：埋点（instrument）
 
-为每个假设选 1-3 个关键位置，逐条登记：
+埋点交给子 agent 做，主 agent 继续分析业务逻辑，两边并行。
 
-```bash
-node <脚本> probe-add --hypothesis H1 --file src/borrow.ts --line 18 --code "id, item, item?.status" --note "确认 item 是否为空"
+**主 agent 的动作：**
+
+1. 用 Agent 工具派生一个子 agent（`subagent_type: general-purpose`），prompt 必须包含：
+   - 项目根目录（绝对路径）
+   - 脚本绝对路径（把 `~/.claude/skills/bozz-debug/scripts/bozz-debug.mjs` 展开成实际路径）
+   - 假设清单：每条假设的 id、要验证什么、建议的文件和行号、要打印的表达式
+   - 埋点规则和返回要求（见下）
+2. 子 agent 运行期间，主 agent **只读代码**，沿调用链分析业务逻辑，补充“可能原因猜想”，不要修改任何文件，避免和子 agent 冲突。
+3. 子 agent 返回后，主 agent 运行 `status` 和 `probe-verify` 核对；有缺失就继续派子 agent 补齐，或自行补齐。
+
+子 agent prompt 模板：
+
+```text
+你是 bozz-debug 的埋点子 agent。项目根目录：<绝对路径>。
+脚本：node <绝对路径>/scripts/bozz-debug.mjs
+
+任务：按下面的假设插入日志埋点，只加日志，不改业务逻辑。
+假设：
+- H1 ...（文件:行，打印表达式）
+- H2 ...
+
+规则：
+1. 每条日志先运行 probe-add --hypothesis <id> --file <文件> --line <行号> --code "<表达式>" --note "<目的>"，拿到 marker。
+2. 把 marker 原样写进日志行，日志单独占一行，不要打印敏感信息。
+3. 只插入日志行，不修改、不删除、不格式化任何业务代码。
+4. 全部完成后运行 probe-verify，确认所有 marker 就位。
+5. 返回：每条埋点的 marker、文件:行、probe-verify 输出。
 ```
 
-脚本会返回：
+**埋点规则（主 agent 和子 agent 都要遵守）：**
 
-- 唯一 marker，例如 `[BK:ab12cd:H1:P1]`
-- 当前行内容
-- 对应语言的日志模板
-
-按模板把日志插入代码。模板只是示意，多个表达式要按语言语法拼接（例如 Java 用 `log.info("marker {} {}", a, b)` 或字符串拼接）。规则：
-
-- marker 必须原样保留
-- 日志单独占一行
+- 每条日志先运行 `probe-add` 登记，拿到 marker 再写入代码
+- marker 必须原样保留，日志单独占一行
 - 不要改动原有业务逻辑
 - 不要打印密码、token、身份证等敏感信息
 - Java 用 `log.info` 或 `System.out.println`，前端用 `console.log`，Python 用 `print`，Go 用 `fmt.Println`，C# 用 `Console.WriteLine`
+
+`probe-add` 会返回唯一 marker（例如 `[BK:ab12cd:H1:P1]`）、当前行内容和日志模板。模板只是示意，多个表达式要按语言语法拼接（例如 Java 用 `log.info("marker {} {}", a, b)` 或字符串拼接）。
 
 全部插入后运行：
 
@@ -177,9 +198,11 @@ node <脚本> probe-verify
 
 如果提示 marker 未找到，补齐后再运行一次。**不要跳过校验。**
 
+如果当前环境没有 Agent 工具，或用户明确要求主 agent 自己做，主 agent 按同样规则自行完成埋点。
+
 ### 第 4 步：引导复现（await_repro）
 
-写 `.bugkiller/steps.json`：
+写 `.bozzdebug/steps.json`：
 
 ```json
 {
@@ -201,7 +224,7 @@ node <脚本> probe-verify
 运行：
 
 ```bash
-node <脚本> repro --file .bugkiller/steps.json
+node <脚本> repro --file .bozzdebug/steps.json
 ```
 
 脚本会校验所有 marker 已就位，打印 ASCII 复现流程。
@@ -223,7 +246,7 @@ node <脚本> browser-open --url http://localhost:5173
 - 不要修改代码
 - 告诉用户在这个浏览器里打开项目地址、完成复现，然后回复“已完成”
 
-### 第 5 步：采集与分析（collect / analyze）
+### 第 5 步：采集与自动清理（collect / analyze）
 
 用户回复“已完成”后运行：
 
@@ -231,9 +254,25 @@ node <脚本> browser-open --url http://localhost:5173
 node <脚本> collect
 ```
 
-如果之前运行过 `browser-open`，`collect` 会自动停止监听并把持续采集的浏览器日志一起纳入报告，不需要额外传参。
+`collect` 会一次完成：
 
-如果提示没有日志源，可以让用户配置 `.opencode/bug-killer.json`，或临时传（传了 `--log` / `--command` / `--browser` 时只使用传入的源）：
+1. 停止浏览器监听，把持续采集的浏览器日志和其他日志源一起纳入报告
+2. 生成日志采集报告（命中/未命中埋点、错误行、代码上下文）
+3. **自动删除所有日志埋点**
+4. **关闭调试浏览器窗口**
+5. 进入 `analyze` 阶段
+
+清理和关窗结果会输出在报告末尾。如果提示有埋点无法自动删除（marker 和业务代码在同一行），按提示手动删除这些行。
+
+如果用户需要重新复现（日志不完整、没复现出问题），运行：
+
+```bash
+node <脚本> collect --keep
+```
+
+`--keep` 会保留埋点和调试浏览器，用户可以直接在同一浏览器里继续复现，完成后再次运行 `collect`。
+
+如果提示没有日志源，可以让用户配置 `.opencode/bozz-debug.json`，或临时传（传了 `--log` / `--command` / `--browser` 时只使用传入的源）：
 
 ```bash
 node <脚本> collect --log logs/app.log
@@ -260,7 +299,7 @@ node <脚本> collect --browser http://127.0.0.1:9222 --browser-filter "localhos
 
 ### 第 6 步：修复方案（fix_plan）
 
-写 `.bugkiller/plan.json`：
+写 `.bozzdebug/plan.json`：
 
 ```json
 {
@@ -278,7 +317,7 @@ node <脚本> collect --browser http://127.0.0.1:9222 --browser-filter "localhos
 运行：
 
 ```bash
-node <脚本> plan --file .bugkiller/plan.json
+node <脚本> plan --file .bozzdebug/plan.json
 ```
 
 向用户展示：
@@ -303,13 +342,13 @@ node <脚本> apply
 
 - 只改方案里列出的内容
 - 不要顺手改无关代码
-- 修改完成后运行：
+- 埋点已在复现完成后由 `collect` 清理；如果之前用了 `--keep` 或仍有残留，运行：
 
 ```bash
 node <脚本> cleanup --apply
 ```
 
-清理成功后，运行项目现有的构建/测试（如 `mvn compile -DskipTests`、`npm test`、`npm run lint`）。
+然后运行项目现有的构建/测试（如 `mvn compile -DskipTests`、`npm test`、`npm run lint`）。
 
 验证通过后运行：
 
@@ -333,18 +372,18 @@ discover [--json] [--apply]     识别技术栈、日志文件和终端命令建
 repro --file ...                记录复现步骤，进入等待复现阶段
 browser-open [--url ...]        启动调试浏览器并持续采集浏览器日志
 browser-stop [--close]          停止浏览器日志监听，可选关闭浏览器
-collect [--log|--command|--browser] 采集日志并生成分析报告
+collect [--keep] [--log|--command|--browser] 采集日志、自动清理埋点并关闭调试浏览器
 plan --file ...                 提交修复方案，等待用户确认
 confirm                         记录用户已确认
 apply                           进入修复阶段
-cleanup [--apply]               预览或删除日志埋点
+cleanup [--apply]               预览或删除日志埋点（复现后、修复后均可）
 finish --summary "..."          标记本次调试完成
 reset [--force]                 清空调试状态
 ```
 
 ## 日志源配置
 
-在项目 `.opencode/bug-killer.json` 中配置：
+在项目 `.opencode/bozz-debug.json` 中配置：
 
 ```json
 {
@@ -388,10 +427,13 @@ reset [--force]                 清空调试状态
 - **`--browser` 连接失败**：确认浏览器用 `--remote-debugging-port=9222 --user-data-dir=<独立目录>` 启动、页面已打开，且用的是 Node 22+。
 - **`browser-open` 找不到浏览器**：安装 Chrome/Edge，或用 `--browser <可执行文件路径>` 指定。
 - **`browser-open` 调试端口未就绪**：先完全退出已经运行的浏览器，或换一个 `--port`。
-- **浏览器日志没抓到**：确认在复现前就运行了 `browser-open`；`chrome://` 等内部页面不采集；查看 `.bugkiller/browser-listen.log`。
+- **浏览器日志没抓到**：确认在复现前就运行了 `browser-open`；`chrome://` 等内部页面不采集；查看 `.bozzdebug/browser-listen.log`。
 - **监听进程残留**：运行 `browser-stop`，必要时加 `--close` 关闭浏览器。
 - **`apply` 被拒绝**：用户还没有确认，先运行 `confirm`；确认必须是用户明确说的。
 - **`cleanup` 有残留**：marker 可能和业务代码在同一行，需要手动删除该日志行。
+- **`collect` 后想重新复现**：用 `collect --keep` 保留埋点和浏览器；已经清理过的需要重新埋点。
+- **`collect` 没能关掉浏览器**：按提示手动关闭，或运行 `browser-stop --close`。
+- **旧调试状态读不到**：新版本只读取 `.bozzdebug/` 和 `.opencode/bozz-debug.json`，不兼容旧的 `.bugkiller/` 和 `bug-killer.json`。
 - **想放弃当前调试**：先尝试清理；确实要放弃时运行 `reset --force`，它只清状态，不删代码里的日志。
 
 ## 输出风格
@@ -406,6 +448,8 @@ reset [--force]                 清空调试状态
 - skill 没有硬门禁，无法像插件一样拒绝 `edit` / `write`；必须自觉遵守“确认前不改代码”
 - 一个项目同时只保留一份调试状态，多会话并行会互相覆盖
 - 自动清理只处理“marker 单独占一行”的日志
+- 子 agent 埋点依赖 Agent 工具；没有时主 agent 按同样规则自行埋点
+- `collect` 默认删除埋点并关闭浏览器；需要重新复现时用 `--keep`
 - `discover` 最多扫描 2000 个文件、4 层目录，跳过依赖和构建目录；终端命令只给建议，不自动执行
 - 浏览器日志需要 Node 22+ 和 Chrome/Edge；`browser-open` 启动的是独立 profile，需要重新登录项目
 - 页面关闭瞬间的极少日志可能丢失；正常跳转、刷新不影响

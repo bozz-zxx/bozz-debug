@@ -8,7 +8,7 @@
 
 ## 直接验证采集
 
-1. 在被调试项目根目录初始化一次调试状态，并完成 `probe-verify`、`repro`（参考 `skills/bug-killer/SKILL.md`）。
+1. 在被调试项目根目录初始化一次调试状态，并完成 `probe-verify`、`repro`（参考 `skills/bozz-debug/SKILL.md`）。
 2. 运行：
 
 ```bash
@@ -19,7 +19,7 @@ node <脚本> browser-open --url "file:///<仓库路径>/examples/browser-demo/i
 4. 查看采集结果：
 
 ```bash
-cat .bugkiller/browser-events.log
+cat .bozzdebug/browser-events.log
 ```
 
 应能看到：

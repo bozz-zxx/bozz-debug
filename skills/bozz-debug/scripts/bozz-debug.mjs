@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
- * bugkiller.mjs — helper CLI for the bug-killer skill.
+ * bozz-debug.mjs — helper CLI for the bozz-debug skill.
  * Zero dependencies. Requires Node 18+.
  * The browser log source uses the built-in WebSocket, so it requires Node 22+.
  *
- * State file: <project>/.bugkiller/state.json
- * Log config: <project>/.opencode/bug-killer.json
+ * State file: <project>/.bozzdebug/state.json
+ * Log config: <project>/.opencode/bozz-debug.json
  */
 
 import { exec, spawn } from "node:child_process"
@@ -20,9 +20,9 @@ import { promisify } from "node:util"
 
 const execAsync = promisify(exec)
 
-const STATE_DIR = ".bugkiller"
+const STATE_DIR = ".bozzdebug"
 const STATE_FILE = join(STATE_DIR, "state.json")
-const CONFIG_FILE = join(".opencode", "bug-killer.json")
+const CONFIG_FILE = join(".opencode", "bozz-debug.json")
 const BROWSER_SESSION_FILE = join(STATE_DIR, "browser-session.json")
 const BROWSER_EVENTS_FILE = join(STATE_DIR, "browser-events.log")
 const BROWSER_LISTEN_LOG = join(STATE_DIR, "browser-listen.log")
@@ -73,7 +73,7 @@ const BROWSER_PREVIEW_BUDGET = 500
 const DISCOVER_SKIP_DIRS = new Set([
   "node_modules",
   ".git",
-  ".bugkiller",
+  ".bozzdebug",
   ".next",
   ".nuxt",
   "dist",
@@ -107,7 +107,7 @@ const TIMESTAMP = /(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/
 /* ------------------------------------------------------------------ */
 
 function fail(message) {
-  console.error(`[bugkiller] ${message}`)
+  console.error(`[bozz-debug] ${message}`)
   process.exit(1)
 }
 
@@ -261,17 +261,17 @@ function nextHint(state) {
     case "diagnose":
       return "只读代码定位可疑链路，给出 2-4 个假设，写 hypotheses.json 后运行 hypothesize --file"
     case "instrument":
-      return "用 probe-add 登记埋点并插入日志，全部完成后运行 probe-verify"
+      return "派生子 agent 执行 probe-add 和日志插入；主 agent 继续读代码分析；完成后运行 probe-verify"
     case "await_repro":
-      return "等待用户复现；需要浏览器日志时先运行 browser-open；用户回复完成后运行 collect"
+      return "等待用户复现；需要浏览器日志时先运行 browser-open；用户回复完成后运行 collect（默认自动清理埋点并关闭浏览器，需要重来加 --keep）"
     case "collect":
-      return "运行 collect 采集日志"
+      return "运行 collect 采集日志（默认自动清理埋点并关闭浏览器）"
     case "analyze":
-      return "对照假设分析日志，写 plan.json 后运行 plan --file"
+      return "对照假设分析日志，写 plan.json 后运行 plan --file .bozzdebug/plan.json"
     case "fix_plan":
       return "向用户展示方案并等待明确确认；确认后运行 confirm，再运行 apply"
     case "fix":
-      return "按已确认方案修改代码，完成后运行 cleanup --apply"
+      return "按已确认方案修改代码，完成后运行项目构建/测试；如仍有残留埋点运行 cleanup --apply"
     case "verify":
       return "运行项目现有的构建/测试，然后运行 finish --summary '...'"
     case "done":
@@ -1879,7 +1879,7 @@ async function cmdProbeVerify(project) {
 
   console.log(
     [
-      "全部就位。下一步：写 steps.json，运行 repro --file .bugkiller/steps.json。",
+      "全部就位。下一步：写 steps.json，运行 repro --file .bozzdebug/steps.json。",
       "repro 会记录复现步骤并打印给用户的复现流程。"
     ].join("\n")
   )
@@ -2013,7 +2013,7 @@ async function cmdDiscover(project, args) {
 
 async function cmdBrowserOpen(project, args) {
   const state = await requireState(project)
-  if (state.phase !== "await_repro") {
+  if (!["await_repro", "analyze"].includes(state.phase)) {
     fail(
       `当前阶段是 ${state.phase}（${PHASE_LABEL[state.phase]}），先完成埋点并运行 repro 进入复现阶段，再启动调试浏览器。`
     )
@@ -2043,7 +2043,7 @@ async function cmdBrowserOpen(project, args) {
       [
         `没有找到可用的浏览器${browserHint ? `（${browserHint}）` : ""}。`,
         "安装 Chrome 或 Edge，或用 --browser <可执行文件路径> 指定。",
-        "也可以在 .opencode/bug-killer.json 中设置 browser.executable。"
+        "也可以在 .opencode/bozz-debug.json 中设置 browser.executable。"
       ].join("\n")
     )
   }
@@ -2211,14 +2211,10 @@ async function cmdCollect(project, args) {
   ]
   const sources = adHoc.length ? adHoc : config.logSources
 
+  const keep = bool(args.keep)
   const session = await loadBrowserSession(project)
   let browserCapture
   if (session) {
-    if (isProcessAlive(session.listenPid)) {
-      await stopBrowserListener(project, session)
-      session.stoppedAt = Date.now()
-      await saveBrowserSession(project, session)
-    }
     const eventsPath = session.eventsFile || resolve(project, BROWSER_EVENTS_FILE)
     const label = `browser ${session.browser || "cdp"}:${session.port}${
       session.urlFilter ? ` (${session.urlFilter})` : ""
@@ -2236,6 +2232,11 @@ async function cmdCollect(project, args) {
         lines: [],
         error: error instanceof Error ? error.message : String(error)
       }
+    }
+    if (!keep && isProcessAlive(session.listenPid)) {
+      await stopBrowserListener(project, session)
+      session.stoppedAt = Date.now()
+      await saveBrowserSession(project, session)
     }
   }
 
@@ -2396,6 +2397,42 @@ async function cmdCollect(project, args) {
     ""
   ].join("\n")
 
+  const cleanupNote = []
+  const cleanupWarnings = []
+  let browserNote = ""
+
+  if (keep) {
+    cleanupNote.push(`已保留 ${active.length} 条埋点和调试浏览器（--keep）。`)
+    cleanupNote.push("需要继续复现时，直接在浏览器里操作，然后再次运行 collect。")
+  } else {
+    if (session) {
+      const closed = await closeBrowser(session.port)
+      if (closed) {
+        browserNote = `已关闭调试浏览器（端口 ${session.port}）。`
+        await cleanupBrowserSession(project)
+      } else {
+        browserNote = `无法自动关闭调试浏览器（端口 ${session.port}），请手动关闭，或运行 browser-stop --close。`
+      }
+    }
+    const cleanup = await cleanupProbes(project, state.probes, true)
+    if (cleanup.removed.length) {
+      cleanupNote.push(
+        `已自动清理 ${cleanup.removed.length} 行埋点，涉及 ${cleanup.changedFiles.length} 个文件：`
+      )
+      for (const file of cleanup.changedFiles) cleanupNote.push(`- ${file}`)
+    } else if (active.length) {
+      cleanupNote.push("没有匹配到可自动删除的埋点日志行。")
+    } else {
+      cleanupNote.push("当前没有需要清理的埋点。")
+    }
+    for (const scan of cleanup.remaining) {
+      cleanupWarnings.push(`- ${scan.probe.marker} @ ${scan.probe.file}:${scan.line ?? "?"}`)
+    }
+    for (const item of cleanup.manual) {
+      cleanupWarnings.push(`- ${item.file}:${item.line}（${item.reason}）`)
+    }
+  }
+
   state.phase = "analyze"
   state.collectedAt = Date.now()
   await saveState(project, state)
@@ -2404,8 +2441,19 @@ async function cmdCollect(project, args) {
   console.log(clip(report, maxChars))
   console.log("")
   console.log("---")
-  console.log("请基于以上证据逐条判断假设：成立 / 不成立 / 证据不足，并解释未命中埋点说明什么。")
-  console.log("分析完成后写 plan.json，运行 plan --file .bugkiller/plan.json；不要直接改代码。")
+  for (const line of cleanupNote) console.log(line)
+  if (browserNote) console.log(browserNote)
+  if (cleanupWarnings.length) {
+    console.log("以下埋点无法自动清理，请手动删除：")
+    for (const line of cleanupWarnings) console.log(line)
+  }
+  console.log("")
+  if (keep) {
+    console.log("已保留埋点和浏览器，可继续复现后再次运行 collect。")
+  } else {
+    console.log("请基于以上证据逐条判断假设：成立 / 不成立 / 证据不足，并解释未命中埋点说明什么。")
+    console.log("分析完成后写 plan.json，运行 plan --file .bozzdebug/plan.json；不要直接改代码。")
+  }
 }
 
 async function cmdPlan(project, args) {
@@ -2483,27 +2531,34 @@ async function cmdApply(project) {
     [
       "已进入修复阶段（fix）。",
       "按已确认的方案修改代码，不要做无关重构。",
-      "完成后运行 cleanup --apply 清除全部埋点，再运行项目现有的构建/测试。"
+      "埋点已在复现完成后清理；如仍有残留，运行 cleanup --apply。",
+      "完成后运行项目现有的构建/测试。"
     ].join("\n")
   )
 }
 
 async function cmdCleanup(project, args) {
   const state = await requireState(project)
-  if (!["fix", "verify", "done"].includes(state.phase)) {
+  const beforeFix = ["await_repro", "collect", "analyze"].includes(state.phase)
+  if (!beforeFix && !["fix", "verify", "done"].includes(state.phase)) {
     fail(
-      `当前阶段是 ${state.phase}（${PHASE_LABEL[state.phase]}），埋点清理只能在修复完成后进行。` +
+      `当前阶段是 ${state.phase}（${PHASE_LABEL[state.phase]}），埋点清理只能在复现完成、采集日志或修复完成后进行。` +
         "如果中途放弃，运行 reset --force。"
     )
   }
+  const nextPhase = beforeFix ? "analyze" : "verify"
 
   const active = state.probes.filter((probe) => !probe.removed)
   if (!active.length) {
     if (state.phase !== "verify" && state.phase !== "done") {
-      state.phase = "verify"
+      state.phase = nextPhase
       await saveState(project, state)
     }
-    console.log("没有残留埋点。下一步运行项目现有的构建/测试，然后运行 finish --summary '...'。")
+    console.log(
+      beforeFix
+        ? "没有残留埋点。下一步继续分析日志，写 plan.json 后运行 plan --file .bozzdebug/plan.json。"
+        : "没有残留埋点。下一步运行项目现有的构建/测试，然后运行 finish --summary '...'。"
+    )
     return
   }
 
@@ -2533,16 +2588,20 @@ async function cmdCleanup(project, args) {
   }
 
   if (!report.remaining.length && !report.manual.length) {
-    state.phase = "verify"
+    state.phase = nextPhase
     await saveState(project, state)
     console.log(
       [
         `已清理 ${report.removed.length} 行埋点，涉及 ${report.changedFiles.length} 个文件：`,
         ...report.changedFiles.map((file) => `- ${file}`),
         "",
-        "所有 marker 已清除。现在运行项目现有的构建/测试，把结果告诉用户。",
-        "验证通过后运行 finish --summary '...' 收尾。"
-      ].join("\n")
+        beforeFix
+          ? "所有 marker 已清除。继续分析日志，写 plan.json 后运行 plan --file .bozzdebug/plan.json。"
+          : "所有 marker 已清除。现在运行项目现有的构建/测试，把结果告诉用户。",
+        beforeFix ? "" : "验证通过后运行 finish --summary '...' 收尾。"
+      ]
+        .filter(Boolean)
+        .join("\n")
     )
     return
   }
@@ -2695,22 +2754,22 @@ async function cmdStatus(project, args) {
 
 function usage() {
   return [
-    "bugkiller.mjs — Bug Killer 调试辅助脚本",
+    "bozz-debug.mjs — bozz-debug 调试辅助脚本",
     "",
     "用法:",
-    "  node bugkiller.mjs [--project <dir>] <命令> [选项]",
+    "  node bozz-debug.mjs [--project <dir>] <命令> [选项]",
     "",
     "命令:",
     '  begin       --symptom "..." [--notes "..."]',
-    "  hypothesize --file .bugkiller/hypotheses.json",
+    "  hypothesize --file .bozzdebug/hypotheses.json",
     '  probe-add   --hypothesis H1 --file src/a.ts --line 120 --code "userId, status" [--note "..."]',
     "  probe-verify",
     "  discover    [--json] [--apply]  识别技术栈、日志文件和终端命令建议",
-    "  repro       --file .bugkiller/steps.json",
+    "  repro       --file .bozzdebug/steps.json",
     "  browser-open [--url <地址>] [--port 9222] [--browser chrome|edge|<exe路径>] [--profile <目录>] [--browser-filter text]",
     "  browser-stop [--close]",
-    '  collect     [--log path] [--command "docker logs ..."] [--browser [port|url]] [--browser-filter text] [--no-errors] [--max-chars N]',
-    "  plan        --file .bugkiller/plan.json",
+    '  collect     [--log path] [--command "docker logs ..."] [--browser [port|url]] [--browser-filter text] [--no-errors] [--max-chars N] [--keep]',
+    "  plan        --file .bozzdebug/plan.json",
     "  confirm",
     "  apply",
     "  cleanup     [--apply]",
@@ -2722,13 +2781,13 @@ function usage() {
     `日志源配置: <项目>/${CONFIG_FILE}`,
     "",
     "示例:",
-    "  node bugkiller.mjs status",
-    '  node bugkiller.mjs begin --symptom "点击借出后接口 500"',
-    "  node bugkiller.mjs probe-verify",
-    "  node bugkiller.mjs discover --apply",
-    "  node bugkiller.mjs browser-open --url http://localhost:5173",
-    "  node bugkiller.mjs collect --log logs/app.log",
-    "  node bugkiller.mjs collect --browser 9222 --browser-filter localhost:5173"
+    "  node bozz-debug.mjs status",
+    '  node bozz-debug.mjs begin --symptom "点击借出后接口 500"',
+    "  node bozz-debug.mjs probe-verify",
+    "  node bozz-debug.mjs discover --apply",
+    "  node bozz-debug.mjs browser-open --url http://localhost:5173",
+    "  node bozz-debug.mjs collect --log logs/app.log",
+    "  node bozz-debug.mjs collect --browser 9222 --browser-filter localhost:5173"
   ].join("\n")
 }
 
